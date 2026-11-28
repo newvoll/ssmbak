@@ -208,6 +208,21 @@ class ParamPath(Resource):
             if current_name in self.tracked_keys:
                 previews.append({"Name": current_name, "Deleted": True, "Modified": now})
 
+        # Live SSM is ground truth: if a param exists now and was last modified
+        # at or before checktime, it held that value across checktime and was not
+        # deleted then. Drop such phantom deletes; delete markers carry only backup
+        # time, so one backed up after a surviving write can otherwise win.
+        checksec = self.checktime.replace(microsecond=0)
+        kept = []
+        for preview in previews:
+            current = current_state.get(preview["Name"])
+            if preview.get("Deleted") and current is not None:
+                lmd = current.get("LastModifiedDate")
+                if isinstance(lmd, datetime) and lmd.replace(microsecond=0) <= checksec:
+                    continue
+            kept.append(preview)
+        previews = kept
+
         # Filter to only parameters that would actually change
         filtered = []
         for preview in previews:
