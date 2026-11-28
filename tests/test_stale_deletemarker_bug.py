@@ -119,3 +119,44 @@ def test_stale_delete_marker_should_not_override_newer_backup(backup_source):
         preview["Value"] == "new"
     ), f"Expected 'new' value at T3, got '{preview.get('Value')}'"
     assert preview["Type"] == "String"
+
+
+@pytest.mark.parametrize("backup_source", [local_lambda, ssmbak])
+def test_live_param_overrides_phantom_delete_marker(backup_source):
+    """Live SSM overrides a phantom delete marker (Layer 1).
+
+    A surviving write whose event time precedes a delete marker's backup time:
+    the marker wins the raw timeline, but the parameter still exists in SSM, last
+    modified at or before checktime, so preview must not report it deleted.
+    """
+    if backup_source == local_lambda and not pytest.check_local():
+        pytest.skip()
+
+    name = f"{pytest.test_path}/{helpers.rando()}"
+    put_event = datetime.now(tz=UTC) - timedelta(seconds=5)
+
+    pytest.ssm.put_parameter(Name=name, Value="live", Type="String", Overwrite=True)
+    message = helpers.prep_message(name, "Create", "String", description=False)
+    backup_action = backup_source.process_message(message)
+    if "Records" in backup_action:  # local_lambda
+        body = json.loads(backup_action["Records"][0]["body"])
+        body["time"] = put_event.strftime("%Y-%m-%dT%H:%M:%SZ")
+        backup_action["Records"][0]["body"] = json.dumps(body)
+    else:  # ssmbak library
+        backup_action["time"] = put_event
+    backup_source.backup(backup_action)
+    time.sleep(1)
+
+    # Delete marker backed up after the surviving write; param left intact in SSM.
+    delete_message = helpers.prep_message(name, "Delete", "String")
+    delete_action = backup_source.process_message(delete_message)
+    backup_source.backup(helpers.update_time(delete_action))
+    time.sleep(1)
+
+    checktime = datetime.now(tz=UTC)
+    previews = ParamPath(name, checktime, pytest.region, pytest.bucketname).preview()
+    logger.info("Previews: %s", helpers.pretty(previews))
+
+    assert not [p for p in previews if p.get("Deleted")], (
+        f"{name} exists and predates checktime; phantom delete must be dropped"
+    )

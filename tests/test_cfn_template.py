@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 import yaml
-from cfnlint.decode import cfn_yaml
+from ssmbak.cli.helpers import load_template
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +25,7 @@ def test_template_file_exists():
 
 def test_template_loads():
     """Template loads without errors and has expected structure."""
-    template = cfn_yaml.load(str(TEMPLATE_PATH))
+    template = load_template(TEMPLATE_PATH)
 
     assert "AWSTemplateFormatVersion" in template
     assert "Resources" in template
@@ -35,7 +35,7 @@ def test_template_loads():
 
 def test_intrinsic_functions_preserved():
     """CloudFormation intrinsic functions (!Ref, etc.) are preserved."""
-    template = cfn_yaml.load(str(TEMPLATE_PATH))
+    template = load_template(TEMPLATE_PATH)
 
     # Check !Ref AWS::StackName in StackParam
     stack_param = template["Resources"]["StackParam"]
@@ -48,7 +48,7 @@ def test_intrinsic_functions_preserved():
 
 def test_template_resources_present():
     """All expected resources are present in template."""
-    template = cfn_yaml.load(str(TEMPLATE_PATH))
+    template = load_template(TEMPLATE_PATH)
 
     expected_resources = {
         "StackParam",
@@ -68,7 +68,7 @@ def test_template_resources_present():
 
 def test_lambda_code_injection():
     """Can inject Lambda code into Function resource."""
-    template = cfn_yaml.load(str(TEMPLATE_PATH))
+    template = load_template(TEMPLATE_PATH)
 
     # Simulate what _kwargify_params does
     test_code = "def lambda_handler(event, context):\n    return 'test'"
@@ -82,7 +82,7 @@ def test_lambda_code_injection():
 
 def test_yaml_dump_works():
     """Can dump template to YAML (used by cfn.py)."""
-    template = cfn_yaml.load(str(TEMPLATE_PATH))
+    template = load_template(TEMPLATE_PATH)
 
     # Dump to YAML string (what cfn.py does)
     yaml_str = yaml.dump(template)
@@ -161,7 +161,7 @@ def test_stack_update_uses_template_url():
 
 def test_template_parameters_current():
     """Template parameters have expected structure after stack rework."""
-    template = cfn_yaml.load(str(TEMPLATE_PATH))
+    template = load_template(TEMPLATE_PATH)
 
     params = template["Parameters"]
 
@@ -175,3 +175,10 @@ def test_template_parameters_current():
 
     # LogLevel should have a default
     assert params["LogLevel"]["Default"] == "INFO"
+
+
+def test_bucket_param_name_is_scalar():
+    """sort_bucket reads this plain-string Name; it must survive the loader."""
+    template = load_template(TEMPLATE_PATH)
+    name = template["Resources"]["BucketParam"]["Properties"]["Name"]
+    assert name == "/newvoll/ssmbak/bucketname"
