@@ -3,11 +3,42 @@
 import logging
 import os
 from pathlib import Path
+from typing import Any
 
 import boto3
-from cfnlint.decode import cfn_yaml  # type: ignore[import-untyped]
+import yaml
 
 logger = logging.getLogger(__name__)
+
+
+class _CfnLoader(yaml.SafeLoader):
+    """SafeLoader that tolerates CloudFormation intrinsic tags (!Ref, !Sub, ...)."""
+
+
+def _construct_cfn_tag(loader: yaml.SafeLoader, tag_suffix: str, node: yaml.Node) -> dict[str, Any]:
+    value: Any
+    if tag_suffix == "GetAtt" and isinstance(node, yaml.ScalarNode):
+        value = loader.construct_scalar(node).split(".", 1)
+    elif isinstance(node, yaml.ScalarNode):
+        value = loader.construct_scalar(node)
+    elif isinstance(node, yaml.SequenceNode):
+        value = loader.construct_sequence(node, deep=True)
+    elif isinstance(node, yaml.MappingNode):
+        value = loader.construct_mapping(node, deep=True)
+    else:
+        value = None
+    key = tag_suffix if tag_suffix in ("Ref", "Condition") else f"Fn::{tag_suffix}"
+    return {key: value}
+
+
+_CfnLoader.add_multi_constructor("!", _construct_cfn_tag)
+
+
+def load_template(path: str | Path) -> Any:
+    """Load a CloudFormation YAML template, mapping intrinsic tags to their dict
+    form (!Ref X -> {"Ref": "X"}). Replaces cfn-lint so nothing CFN-specific is
+    needed at runtime."""
+    return yaml.load(Path(path).read_text(), Loader=_CfnLoader)  # noqa: S506
 
 
 def sort_bucket(bucketname, region):
@@ -21,7 +52,7 @@ def sort_bucket(bucketname, region):
     else:
         template_dir = Path(__file__).parent.parent
         template_file = f"{template_dir}/data/cfn.yml"
-        template = cfn_yaml.load(template_file)
+        template = load_template(template_file)
         key = template["Resources"]["BucketParam"]["Properties"]["Name"]
         ssm = boto3.client("ssm", endpoint_url=os.getenv("AWS_ENDPOINT"), region_name=region)
         bucket_param = ssm.get_parameter(Name=key)
